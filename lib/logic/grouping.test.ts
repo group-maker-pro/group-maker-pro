@@ -5,11 +5,14 @@ import {
   bucketBy,
   bucketKeyFor,
   createGroups,
+  explainGroups,
   InvalidRulesError,
+  normalizeCriteria,
   normalizeBalanceBy,
   shuffle,
   UNKNOWN_BUCKET,
   type AttributeKey,
+  type Criterion,
   type Group,
   type Participant,
   type ParticipantAttributes,
@@ -477,5 +480,381 @@ describe("helpers", () => {
     expect(bucketKeyFor(person, ["age"])).toBe(String(Math.floor(21 / AGE_BAND_YEARS)));
     expect(bucketKeyFor(person, ["gender"])).toBe(UNKNOWN_BUCKET);
     expect(bucketKeyFor(person, ["gender", "age"])).toBe(`${UNKNOWN_BUCKET}|4`);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Sizing by group count instead of group size
+// ---------------------------------------------------------------------------
+
+describe("createGroups with numGroups", () => {
+  it("T43 makes exactly the requested number of groups", () => {
+    for (const [n, numGroups] of [
+      [12, 5],
+      [10, 3],
+      [20, 6],
+      [16, 5],
+      [7, 4],
+      [100, 7],
+    ] as const) {
+      const groups = createGroups(roster(rep(n, {})), { numGroups }, makeRng(50));
+      expect(groups.length, `${n} people into ${numGroups} groups`).toBe(numGroups);
+      expect(groups.map((g) => g.number)).toEqual(
+        Array.from({ length: numGroups }, (_, i) => i + 1),
+      );
+    }
+  });
+
+  /**
+   * The reason numGroups must be a first-class target rather than being
+   * converted by the caller. `groupSize = ceil(n / numGroups)` does not
+   * round-trip, so a caller doing the conversion would quietly make the wrong
+   * number of groups.
+   */
+  it("T44 succeeds where converting to a groupSize would not", () => {
+    for (const [n, numGroups] of [
+      [12, 5],
+      [16, 5],
+      [20, 6],
+    ] as const) {
+      const viaConversion = Math.ceil(n / Math.ceil(n / numGroups));
+      expect(viaConversion, `${n}/${numGroups} should be a lossy conversion`).not.toBe(numGroups);
+
+      const groups = createGroups(roster(rep(n, {})), { numGroups }, makeRng(51));
+      expect(groups.length).toBe(numGroups);
+    }
+  });
+
+  it("T45 still places everyone exactly once and keeps sizes within 1", () => {
+    const people = roster(rep(23, {}));
+    const groups = createGroups(people, { numGroups: 5 }, makeRng(52));
+    expect(ids(groups)).toEqual(people.map((p) => p.id).sort());
+    expect(spread(sizes(groups))).toBeLessThanOrEqual(1);
+    expect(sizes(groups).reduce((a, b) => a + b, 0)).toBe(23);
+  });
+
+  it("T46 still balances attributes", () => {
+    const people = roster(genders(12, 12));
+    const groups = createGroups(people, { numGroups: 4, balanceBy: ["gender"] }, makeRng(53));
+    expect(groups.length).toBe(4);
+    expectBalanced(groups, ["gender"]);
+  });
+
+  it("T47 clamps to the roster rather than making empty groups", () => {
+    const groups = createGroups(roster(rep(3, {})), { numGroups: 10 }, makeRng(54));
+    expect(groups.length).toBe(3);
+    expect(sizes(groups)).toEqual([1, 1, 1]);
+    for (const group of groups) expect(group.members.length).toBeGreaterThan(0);
+  });
+
+  it("T48 numGroups of 1 puts everyone together", () => {
+    const groups = createGroups(roster(rep(9, {})), { numGroups: 1 }, makeRng(55));
+    expect(groups.length).toBe(1);
+    expect(groups[0]?.members.length).toBe(9);
+  });
+
+  it("T49 an empty roster is still no groups, not n empty ones", () => {
+    expect(createGroups([], { numGroups: 5 }, makeRng(56))).toEqual([]);
+  });
+
+  it("T50 is deterministic and join-order independent", () => {
+    const people = roster(genders(7, 6, 2));
+    const rules: Rules = { numGroups: 4, balanceBy: ["gender"] };
+    expect(createGroups(people, rules, makeRng(57))).toEqual(
+      createGroups(people, rules, makeRng(57)),
+    );
+    expect(createGroups(shuffle(people, makeRng(888)), rules, makeRng(58))).toEqual(
+      createGroups(people, rules, makeRng(58)),
+    );
+  });
+
+  it("T51 invalid numGroups throws", () => {
+    for (const numGroups of [0, -2, 2.5, NaN, Infinity]) {
+      expect(() => createGroups(roster(rep(5, {})), { numGroups }, makeRng(59))).toThrow(
+        InvalidRulesError,
+      );
+    }
+  });
+
+  it("T52 invalid numGroups throws even with an empty roster", () => {
+    expect(() => createGroups([], { numGroups: 0 }, makeRng(60))).toThrow(InvalidRulesError);
+  });
+
+  it("T53 passing both targets throws, and the type rejects it", () => {
+    // @ts-expect-error exactly one of groupSize / numGroups may be given
+    const both: Rules = { groupSize: 4, numGroups: 3 };
+    expect(() => createGroups(roster(rep(8, {})), both, makeRng(61))).toThrow(InvalidRulesError);
+  });
+
+  it("T54 passing neither target throws, and the type rejects it", () => {
+    // @ts-expect-error one of groupSize / numGroups is required
+    const neither: Rules = { balanceBy: ["gender"] };
+    expect(() => createGroups(roster(rep(8, {})), neither, makeRng(62))).toThrow(
+      InvalidRulesError,
+    );
+  });
+
+  it("T55 the two modes agree when the arithmetic is lossless", () => {
+    const people = roster(genders(6, 6));
+    // 12 people, size 4 -> 3 groups; asking for 3 groups directly must match.
+    expect(createGroups(people, { groupSize: 4 }, makeRng(63))).toEqual(
+      createGroups(people, { numGroups: 3 }, makeRng(63)),
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Prioritised criteria: spread vs cluster, and size as a rankable criterion
+// ---------------------------------------------------------------------------
+
+const cluster = (key: AttributeKey): Criterion => ({ kind: "attribute", key, mode: "cluster" });
+const spreadBy = (key: AttributeKey): Criterion => ({ kind: "attribute", key, mode: "spread" });
+const SIZE: Criterion = { kind: "size" };
+
+/** Groups whose members all share the same value for `key`. */
+function pureGroups(groups: Group[], key: AttributeKey): number {
+  return groups.filter((g) => new Set(g.members.map((m) => bucketKeyFor(m, [key]))).size <= 1)
+    .length;
+}
+
+function distinct(groups: Group[], key: AttributeKey): number[] {
+  return groups.map((g) => new Set(g.members.map((m) => bucketKeyFor(m, [key]))).size);
+}
+
+describe("normalizeCriteria", () => {
+  it("T56 treats an unlisted size criterion as the highest priority", () => {
+    const { ordered, hardCluster } = normalizeCriteria({
+      numGroups: 3,
+      criteria: [spreadBy("gender")],
+    });
+    expect(ordered[0]).toEqual(SIZE);
+    expect(hardCluster).toEqual([]);
+  });
+
+  it("T57 keeps only the highest-priority mention of an attribute", () => {
+    const { ordered } = normalizeCriteria({
+      numGroups: 3,
+      criteria: [cluster("gender"), SIZE, spreadBy("gender")],
+    });
+    expect(ordered).toEqual([cluster("gender"), SIZE]);
+  });
+
+  it("T58 only a cluster ranked above size becomes a hard cluster", () => {
+    expect(
+      normalizeCriteria({ numGroups: 3, criteria: [cluster("gender"), SIZE] }).hardCluster,
+    ).toEqual(["gender"]);
+    expect(
+      normalizeCriteria({ numGroups: 3, criteria: [SIZE, cluster("gender")] }).hardCluster,
+    ).toEqual([]);
+  });
+
+  it("T59 a spread above size needs no special handling", () => {
+    // Spreading is already compatible with even groups, so it never competes
+    // with the size target and stays in `rest`.
+    const { hardCluster, rest } = normalizeCriteria({
+      numGroups: 3,
+      criteria: [spreadBy("yearLevel"), SIZE],
+    });
+    expect(hardCluster).toEqual([]);
+    expect(rest).toEqual([{ key: "yearLevel", mode: "spread" }]);
+  });
+
+  it("T60 legacy balanceBy is size-first then spread, unchanged", () => {
+    expect(normalizeCriteria({ groupSize: 4, balanceBy: ["yearLevel", "gender"] }).ordered).toEqual(
+      [SIZE, spreadBy("gender"), spreadBy("yearLevel")],
+    );
+  });
+});
+
+describe("createGroups with cluster criteria", () => {
+  it("T61 cluster above size makes pure groups and lets sizes drift", () => {
+    const groups = createGroups(
+      roster(genders(6, 6)),
+      { numGroups: 3, criteria: [cluster("gender"), SIZE] },
+      makeRng(70),
+    );
+    expect(pureGroups(groups, "gender")).toBe(groups.length);
+    // The whole point: ranking cluster above size gives up even sizes.
+    expect(spread(sizes(groups))).toBeGreaterThan(1);
+    expect(ids(groups)).toEqual(roster(genders(6, 6)).map((p) => p.id).sort());
+  });
+
+  it("T62 cluster below size keeps sizes even and mixes as few groups as possible", () => {
+    const groups = createGroups(
+      roster(genders(6, 6)),
+      { numGroups: 3, criteria: [SIZE, cluster("gender")] },
+      makeRng(71),
+    );
+    expect(spread(sizes(groups))).toBeLessThanOrEqual(1);
+    // 12 people, 3 groups of 4, two genders: only the straddling group mixes.
+    expect(pureGroups(groups, "gender")).toBe(2);
+  });
+
+  it("T63 flipping size against cluster changes the result", () => {
+    const people = roster(genders(7, 5));
+    const clusterFirst = createGroups(
+      people,
+      { numGroups: 3, criteria: [cluster("gender"), SIZE] },
+      makeRng(72),
+    );
+    const sizeFirst = createGroups(
+      people,
+      { numGroups: 3, criteria: [SIZE, cluster("gender")] },
+      makeRng(72),
+    );
+    expect(sizes(clusterFirst)).not.toEqual(sizes(sizeFirst));
+    expect(pureGroups(clusterFirst, "gender")).toBeGreaterThan(
+      pureGroups(sizeFirst, "gender"),
+    );
+  });
+
+  /** The host's example: keep each group one gender, but mix the year levels inside it. */
+  it("T64 clusters by gender while spreading year level inside each group", () => {
+    const years: ParticipantAttributes[] = [1, 1, 2, 2, 3, 3].map((yearLevel) => ({
+      yearLevel: yearLevel as 1 | 2 | 3,
+    }));
+    const people = roster(
+      years.map((y) => ({ ...y, gender: "F" as const })),
+      years.map((y) => ({ ...y, gender: "M" as const })),
+    );
+
+    const groups = createGroups(
+      people,
+      { numGroups: 4, criteria: [cluster("gender"), spreadBy("yearLevel"), SIZE] },
+      makeRng(73),
+    );
+
+    expect(groups).toHaveLength(4);
+    expect(pureGroups(groups, "gender")).toBe(4);
+    // Each group of 3 should hold three different year levels.
+    expect(distinct(groups, "yearLevel")).toEqual([3, 3, 3, 3]);
+    expect(ids(groups)).toEqual(people.map((p) => p.id).sort());
+  });
+
+  it("T65 merges the smallest values when there are more than there are groups", () => {
+    const people = roster(
+      ...["a", "b", "c", "d", "e", "f"].map((major) => rep(2, { major })),
+    );
+    const groups = createGroups(
+      people,
+      { numGroups: 3, criteria: [cluster("major"), SIZE] },
+      makeRng(74),
+    );
+    // Can't give 6 majors their own group out of 3, but everyone is still
+    // placed and no group is empty.
+    expect(groups).toHaveLength(3);
+    expect(ids(groups)).toEqual(people.map((p) => p.id).sort());
+    for (const group of groups) expect(group.members.length).toBeGreaterThan(0);
+  });
+
+  it("T66 a value with a single person still gets its own group", () => {
+    const groups = createGroups(
+      roster(genders(1, 1, 1)),
+      { numGroups: 3, criteria: [cluster("gender"), SIZE] },
+      makeRng(75),
+    );
+    expect(sizes(groups)).toEqual([1, 1, 1]);
+    expect(pureGroups(groups, "gender")).toBe(3);
+  });
+
+  it("T67 never produces an empty group across a range of shapes", () => {
+    for (const n of [1, 2, 3, 5, 9, 17, 30]) {
+      for (const numGroups of [1, 2, 3, 4, 7]) {
+        if (numGroups > n) continue;
+        for (const criteria of [
+          [cluster("gender"), SIZE],
+          [SIZE, cluster("gender")],
+          [cluster("gender"), spreadBy("extroversion"), SIZE],
+          [spreadBy("gender"), cluster("yearLevel"), SIZE],
+        ]) {
+          const people = roster(
+            Array.from({ length: n }, (_, i) => ({
+              gender: (["M", "F", "Other"] as const)[i % 3]!,
+              yearLevel: ((i % 4) + 1) as 1 | 2 | 3 | 4,
+              extroversion: ((i % 5) + 1) as 1 | 2 | 3 | 4 | 5,
+            })),
+          );
+          const groups = createGroups(people, { numGroups, criteria }, makeRng(76));
+          const label = `n=${String(n)} numGroups=${String(numGroups)}`;
+          expect(ids(groups), label).toEqual(people.map((p) => p.id).sort());
+          for (const group of groups) {
+            expect(group.members.length, `${label} has an empty group`).toBeGreaterThan(0);
+          }
+        }
+      }
+    }
+  });
+
+  it("T68 criteria results stay deterministic and join-order independent", () => {
+    const people = roster(genders(7, 6, 2));
+    const rules: Rules = {
+      numGroups: 4,
+      criteria: [cluster("gender"), spreadBy("extroversion"), SIZE],
+    };
+    expect(createGroups(people, rules, makeRng(77))).toEqual(
+      createGroups(people, rules, makeRng(77)),
+    );
+    expect(createGroups(shuffle(people, makeRng(555)), rules, makeRng(78))).toEqual(
+      createGroups(people, rules, makeRng(78)),
+    );
+  });
+
+  it("T69 an empty criteria list is a plain even split", () => {
+    const people = roster(genders(6, 6));
+    expect(createGroups(people, { numGroups: 3, criteria: [] }, makeRng(79))).toEqual(
+      createGroups(people, { numGroups: 3 }, makeRng(79)),
+    );
+  });
+
+  it("T70 does not mutate the input when clustering", () => {
+    const people = Object.freeze(roster(genders(6, 6, 2))) as readonly Participant[];
+    const before: Participant[] = JSON.parse(JSON.stringify(people));
+    createGroups(people, { numGroups: 3, criteria: [cluster("gender"), SIZE] }, makeRng(80));
+    expect(people).toEqual(before);
+  });
+});
+
+describe("explainGroups", () => {
+  it("T71 reports outcomes in priority order", () => {
+    const rules: Rules = {
+      numGroups: 3,
+      criteria: [cluster("gender"), SIZE, spreadBy("extroversion")],
+    };
+    const groups = createGroups(roster(genders(6, 6)), rules, makeRng(81));
+    const outcomes = explainGroups(groups, rules);
+
+    expect(outcomes.map((o) => (o.kind === "size" ? "size" : `${o.mode}:${o.key}`))).toEqual([
+      "cluster:gender",
+      "size",
+      "spread:extroversion",
+    ]);
+  });
+
+  it("T72 says the high-priority cluster won and size lost", () => {
+    const rules: Rules = { numGroups: 3, criteria: [cluster("gender"), SIZE] };
+    const groups = createGroups(roster(genders(6, 6)), rules, makeRng(82));
+    const [clusterOutcome, sizeOutcome] = explainGroups(groups, rules);
+
+    expect(clusterOutcome?.satisfied).toBe(true);
+    expect(sizeOutcome?.satisfied).toBe(false);
+    expect(sizeOutcome?.detail).toMatch(/apart/);
+  });
+
+  it("T73 says size won and the cluster lost when the order flips", () => {
+    const rules: Rules = { numGroups: 3, criteria: [SIZE, cluster("gender")] };
+    const groups = createGroups(roster(genders(6, 6)), rules, makeRng(83));
+    const [sizeOutcome, clusterOutcome] = explainGroups(groups, rules);
+
+    expect(sizeOutcome?.satisfied).toBe(true);
+    expect(clusterOutcome?.satisfied).toBe(false);
+    expect(clusterOutcome?.detail).toMatch(/2 of 3 groups/);
+  });
+
+  it("T74 confirms a satisfied spread", () => {
+    const rules: Rules = { groupSize: 4, criteria: [SIZE, spreadBy("gender")] };
+    const groups = createGroups(roster(genders(12, 12)), rules, makeRng(84));
+    for (const outcome of explainGroups(groups, rules)) {
+      expect(outcome.satisfied, outcome.detail).toBe(true);
+    }
   });
 });
