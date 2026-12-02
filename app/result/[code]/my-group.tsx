@@ -1,8 +1,9 @@
 "use client";
 import { useLive } from "@/app/_live";
+import type { MyGroupView } from "@/lib/services/groups";
 
-export function MyGroup({ code }: { code: string }) {
-  const me = useLive("me", code);
+export function MyGroup({ code, initial }: { code: string; initial: MyGroupView }) {
+  const me = useLive("me", code, initial);
 
   if (!me || me.status === "waiting") {
     return (
