@@ -9,39 +9,18 @@
 // Types
 // ---------------------------------------------------------------------------
 
-export type Gender = "M" | "F" | "Other";
+import type { AttributeKey, Participant, ParticipantAttributes } from "../domain/participant";
 
-/** Likert 1–5, 1 = most introverted. */
-export type Extroversion = 1 | 2 | 3 | 4 | 5;
-
-/** 1–4 undergrad, 5 = postgrad, 6 = staff/other. */
-export type YearLevel = 1 | 2 | 3 | 4 | 5 | 6;
-
-/**
- * Everything the questionnaire can ask. Every key is optional: a participant
- * may skip a question, and a question added mid-event leaves earlier rows
- * without it. Grouping never assumes a value is present.
- *
- * TO ADD AN ATTRIBUTE:
- *   1. add the key here
- *   2. add its entry to BUCKETERS below  (compiler-enforced)
- *   3. narrow it from the DB row in lib/logic/validation.ts  (not enforced)
- *   4. add the question to the join form  (not enforced)
- */
-export type ParticipantAttributes = {
-  gender?: Gender;
-  extroversion?: Extroversion;
-  yearLevel?: YearLevel;
-  age?: number;
-  major?: string;
-};
-
-export type AttributeKey = keyof ParticipantAttributes;
-
-export type Participant = {
-  id: string;
-  attributes: ParticipantAttributes;
-};
+// Re-exported so existing importers of grouping.ts keep working; the types
+// themselves live in lib/domain/participant.ts.
+export type {
+  AttributeKey,
+  Extroversion,
+  Gender,
+  Participant,
+  ParticipantAttributes,
+  YearLevel,
+} from "../domain/participant";
 
 export type Rules = {
   /** Target members per group (not a maximum). Must be an integer >= 1. */

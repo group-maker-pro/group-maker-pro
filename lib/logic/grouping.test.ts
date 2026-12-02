@@ -13,25 +13,16 @@ import {
   type Group,
   type Participant,
   type ParticipantAttributes,
-  type Rng,
   type Rules,
 } from "./grouping";
+import { mulberry32 } from "./rng";
 
 // ---------------------------------------------------------------------------
 // Test helpers
 // ---------------------------------------------------------------------------
 
-/** mulberry32: a tiny seeded PRNG. Tests must never use Math.random. */
-function makeRng(seed: number): Rng {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+/** Tests must never use Math.random. */
+const makeRng = mulberry32;
 
 /** `count` participants sharing the same attributes. */
 function rep(count: number, attributes: ParticipantAttributes): ParticipantAttributes[] {
