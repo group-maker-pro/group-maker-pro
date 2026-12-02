@@ -5,7 +5,15 @@ import type { AttributeKey } from "@/lib/domain/participant";
 import { QUESTIONS, QUESTION_KEYS, type QuestionDef } from "@/lib/domain/questions";
 
 /** Renders one question from its definition. New questions need no changes here. */
-function Question({ name, def, error }: { name: AttributeKey; def: QuestionDef<unknown>; error: string | undefined }) {
+type QuestionProps = {
+  name: AttributeKey;
+  def: QuestionDef<unknown>;
+  error: string | undefined;
+  /** Previously submitted answer, restored after a server-side error. */
+  value: string | undefined;
+};
+
+function Question({ name, def, error, value }: QuestionProps) {
   const errorText = error && <span className="error">{error}</span>;
   switch (def.kind) {
     case "choice":
@@ -14,7 +22,7 @@ function Question({ name, def, error }: { name: AttributeKey; def: QuestionDef<u
           <legend>{def.label}</legend>
           {def.options.map((o) => (
             <label key={String(o.value)} className="option">
-              <input type="radio" name={name} value={String(o.value)} />
+              <input type="radio" name={name} value={String(o.value)} defaultChecked={value === String(o.value)} />
               {o.label}
             </label>
           ))}
@@ -25,7 +33,14 @@ function Question({ name, def, error }: { name: AttributeKey; def: QuestionDef<u
       return (
         <label>
           <strong>{def.label}</strong>
-          <input type="number" name={name} min={def.min} max={def.max} inputMode="numeric" />
+          <input
+            type="number"
+            name={name}
+            min={def.min}
+            max={def.max}
+            inputMode="numeric"
+            defaultValue={value ?? ""}
+          />
           {errorText}
         </label>
       );
@@ -33,7 +48,7 @@ function Question({ name, def, error }: { name: AttributeKey; def: QuestionDef<u
       return (
         <label>
           <strong>{def.label}</strong>
-          <input type="text" name={name} maxLength={def.maxLength} />
+          <input type="text" name={name} maxLength={def.maxLength} defaultValue={value ?? ""} />
           {errorText}
         </label>
       );
@@ -46,7 +61,13 @@ export function JoinForm({ code }: { code: string }) {
     <form action={action}>
       <input type="hidden" name="code" value={code} />
       {QUESTION_KEYS.map((key) => (
-        <Question key={key} name={key} def={QUESTIONS[key] as QuestionDef<unknown>} error={state.fields?.[key]} />
+        <Question
+          key={key}
+          name={key}
+          def={QUESTIONS[key] as QuestionDef<unknown>}
+          error={state.fields?.[key]}
+          value={state.values?.[key]}
+        />
       ))}
       {state.message && <p className="error">{state.message}</p>}
       <button type="submit" disabled={pending}>

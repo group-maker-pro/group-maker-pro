@@ -13,7 +13,13 @@ import { createSession } from "@/lib/services/sessions";
 import { getHostKey, setHostKey, setParticipantId } from "./cookies";
 import { getDeps } from "./deps";
 
-export type FormState = { message?: string; fields?: FieldErrors };
+export type FormState = {
+  message?: string;
+  fields?: FieldErrors;
+  /** What was submitted, echoed back so the form can be re-filled: React 19 resets a
+   *  form after its action runs, which would otherwise wipe every answer on one error. */
+  values?: Record<string, string>;
+};
 
 export async function createSessionAction(_prev: FormState, form: FormData): Promise<FormState> {
   const result = await createSession(getDeps(), {
@@ -32,7 +38,9 @@ const codeOf = (form: FormData): string => String(form.get("code") ?? "");
 export async function joinAction(_prev: FormState, form: FormData): Promise<FormState> {
   const code = codeOf(form);
   if (!isSessionCode(code)) return { message: "That session code doesn't exist." };
-  const answers = Object.fromEntries([...form.entries()].filter(([k, v]) => k !== "code" && typeof v === "string"));
+  const answers = Object.fromEntries(
+    [...form.entries()].filter((e): e is [string, string] => e[0] !== "code" && typeof e[1] === "string"),
+  );
   const result = await joinSession(getDeps(), code, answers);
   if (!result.ok) {
     switch (result.error.kind) {
@@ -41,7 +49,7 @@ export async function joinAction(_prev: FormState, form: FormData): Promise<Form
       case "closed":
         return { message: "Groups have already been made for this session." };
       case "invalid":
-        return { message: "Please fix the highlighted answers.", fields: result.error.fields };
+        return { message: "Please fix the highlighted answers.", fields: result.error.fields, values: answers };
     }
   }
   await setParticipantId(code, result.value.participantId);
