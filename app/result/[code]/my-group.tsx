@@ -8,7 +8,7 @@ export function MyGroup({ code }: { code: string }) {
     return (
       <>
         <h1>You're in!</h1>
-        <p className="muted">Keep this page open. Your group will appear here when the host creates groups.</p>
+        <p className="muted" role="status" aria-live="polite">Keep this page open. Your group will appear here when the host creates groups.</p>
       </>
     );
   }
@@ -21,7 +21,7 @@ export function MyGroup({ code }: { code: string }) {
     );
   }
   return (
-    <div className="card" style={{ textAlign: "center" }}>
+    <div className="card" style={{ textAlign: "center" }} role="status" aria-live="polite">
       <p className="muted">You're in</p>
       <div className="big-number">Group {me.number}</div>
       <p className="muted">{me.size} people in your group</p>

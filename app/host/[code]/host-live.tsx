@@ -28,10 +28,12 @@ export function HostLive({ code }: { code: string }) {
 function LiveCount({ status }: { status: SessionStatusView }) {
   return (
     <>
-      <div className="big-number">{status.count}</div>
-      <p className="muted">
-        {status.count === 1 ? "person has" : "people have"} joined · groups of {status.groupSize}
-      </p>
+      <div role="status" aria-live="polite" aria-label="Participants joined">
+        <div className="big-number">{status.count}</div>
+        <p className="muted">
+          {status.count === 1 ? "person has" : "people have"} joined · groups of {status.groupSize}
+        </p>
+      </div>
 
       {status.balanceBy.map((key) => {
         const answered = status.answered[key] ?? 0;
@@ -45,7 +47,7 @@ function LiveCount({ status }: { status: SessionStatusView }) {
       })}
 
       {status.groupCount !== null && (
-        <p>{status.groupCount} groups created. Everyone's phone now shows their group.</p>
+        <p role="status">{status.groupCount} groups created. Everyone's phone now shows their group.</p>
       )}
     </>
   );
