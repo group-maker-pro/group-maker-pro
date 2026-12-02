@@ -28,6 +28,16 @@
             supabase-cli
           ];
 
+          # Playwright: npm's browser downloads don't run on NixOS, so use the nixpkgs
+          # builds. @playwright/test in package.json MUST equal this version exactly;
+          # e2e/global-setup.ts checks it against PLAYWRIGHT_NIX_VERSION.
+          env = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
+            PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
+            PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
+            PLAYWRIGHT_NIX_VERSION = pkgs.playwright-driver.version;
+          };
+
           shellHook = ''
             export PATH="$PWD/node_modules/.bin:$PATH"
             export NEXT_TELEMETRY_DISABLED=1
